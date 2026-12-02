@@ -1,4 +1,5 @@
 import { createSignalDelivery } from '../signaling/signal-delivery';
+import { createIceCandidateDelivery } from '../signaling/ice-candidate-delivery';
 
 import type {
   CallMedia,
@@ -48,7 +49,7 @@ export interface CallSession {
   peerAvailable?: boolean;
   rtc: ReturnType<typeof createPeerSession>;
   remoteNegotiationId?: string;
-  candidates: Map<string, (RTCIceCandidateInit | null)[]>;
+  iceDelivery: ReturnType<typeof createIceCandidateDelivery>;
   retired: Set<string>;
   pendingOffer?: CallServerPayloads['CALL_OFFER'];
   applied: Set<string>;
@@ -71,7 +72,7 @@ export function createCallSession(
     closed: false,
     connectionIds: [],
     rtc: createPeerSession(),
-    candidates: new Map(),
+    iceDelivery: createIceCandidateDelivery(),
     retired: new Set(),
     applied: new Set(),
     delivery: createSignalDelivery(),

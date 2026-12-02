@@ -3,7 +3,10 @@ import { getIceServers } from '../services/ice-api';
 import type { CallMedia } from '../types/call';
 interface PeerCallbacks {
   isActive: () => boolean;
-  onCandidate: (candidate: RTCIceCandidateInit | null) => void;
+  onCandidate: (
+    candidate: RTCIceCandidateInit | null,
+    localSdp?: string,
+  ) => void;
   onStreams: (local: MediaStream, remote: MediaStream) => void;
   onConnectionState: (state: RTCPeerConnectionState) => void;
   onDeviceEnded: (kind: string) => void;
@@ -55,7 +58,10 @@ export function createPeerSession() {
     remote = remoteStream;
     connection.onicecandidate = (event) => {
       if (callbacks.isActive()) {
-        callbacks.onCandidate(event.candidate?.toJSON() ?? null);
+        callbacks.onCandidate(
+          event.candidate?.toJSON() ?? null,
+          connection.localDescription?.sdp,
+        );
       }
     };
     connection.ontrack = (event) => {

@@ -16,7 +16,7 @@ export function createSignalDelivery() {
     pending.set(`${type}:${signalId}`, {
       type, sdp, attempts: 1, next: Date.now() + RETRY_DELAY_MS,
     });
-    wsClient.emit(type, { callId, negotiationId, sdp });
+    wsClient.emit(type, { callId, negotiationId, sdp, supportsIceCandidateAck: true });
   }
 
   function acknowledge(type: SignalType, signalId: string) {
@@ -45,7 +45,12 @@ export function createSignalDelivery() {
       }
       signal.attempts++;
       signal.next = now + RETRY_DELAY_MS;
-      wsClient.emit(signal.type, { callId, negotiationId, sdp: signal.sdp });
+      wsClient.emit(signal.type, {
+        callId,
+        negotiationId,
+        sdp: signal.sdp,
+        supportsIceCandidateAck: true,
+      });
     }
   }
   return { send, acknowledge, clear, retry, };

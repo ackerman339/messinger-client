@@ -22,7 +22,11 @@ export type NegotiationStatus =
   | "CANCELLED";
 
 export type Reference = { callId: string };
-export type Signal = Reference & { negotiationId: string; sdp: string };
+export type Signal = Reference & {
+  negotiationId: string;
+  sdp: string;
+  supportsIceCandidateAck?: true;
+};
 
 export type SignalAck = Reference & {
   negotiationId: string;
@@ -33,7 +37,10 @@ export type SignalAck = Reference & {
 export type Candidate = Reference & {
   negotiationId: string;
   candidate: RTCIceCandidateInit | null;
+  sequence?: number;
 };
+
+export type IceCandidateAck = Reference & { negotiationId: string; sequence: number };
 
 export interface CallClientPayloads {
   CALL_INIT: {
@@ -56,6 +63,7 @@ export interface CallClientPayloads {
   CALL_ANSWER: Signal;
   CALL_SIGNAL_ACK: SignalAck;
   CALL_ICE_CANDIDATE: Candidate;
+  CALL_ICE_CANDIDATE_ACK: IceCandidateAck;
   CALL_RECOVERED: Reference & { negotiationId: string };
   CALL_SYNC: { syncId: string; previousConnectionIds?: string[] } & (
     | { callId: string; requestId?: never }
@@ -148,6 +156,7 @@ export interface CallServerPayloads {
   CALL_ANSWER: Signal & { signalId: string };
   CALL_SIGNAL_ACK: SignalAck;
   CALL_ICE_CANDIDATE: Candidate;
+  CALL_ICE_CANDIDATE_ACK: IceCandidateAck;
   CALL_NEGOTIATION_COMPLETED: Reference & {
     negotiationId: string;
     status: NegotiationStatus;
@@ -188,6 +197,7 @@ export const CALL_CLIENT_EVENTS = Object.fromEntries(
     "CALL_ANSWER",
     "CALL_SIGNAL_ACK",
     "CALL_ICE_CANDIDATE",
+    "CALL_ICE_CANDIDATE_ACK",
     "CALL_RECOVERED",
     "CALL_SYNC",
   ].map((key) => [key, key]),
@@ -206,6 +216,7 @@ export const CALL_SERVER_EVENTS = Object.fromEntries(
     "CALL_ANSWER",
     "CALL_SIGNAL_ACK",
     "CALL_ICE_CANDIDATE",
+    "CALL_ICE_CANDIDATE_ACK",
     "CALL_NEGOTIATION_COMPLETED",
     "CALL_NEGOTIATION_END",
     "CALL_RECOVERED",

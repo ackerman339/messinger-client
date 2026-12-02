@@ -297,6 +297,7 @@ export function createCallLifecycle(store: CallStore) {
       session.signalingLostAt !== undefined ||
       session.peerAvailable === false
     ) return;
+    session.iceDelivery.flush(now);
     const result = session.delivery.retry(
       session.view.callId!,
       session.negotiation.negotiationId,
@@ -315,7 +316,7 @@ export function createCallLifecycle(store: CallStore) {
 
   function cleanup(session: Session) {
     session.delivery.clear();
-    session.candidates.clear();
+    session.iceDelivery.reset();
     session.rtc.close();
   }
 

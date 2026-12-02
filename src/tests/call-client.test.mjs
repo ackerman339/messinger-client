@@ -8,7 +8,7 @@ const events = new Map();
 const sent = [];
 const ws = {
   on(event, handler) { events.set(event, handler); return () => events.delete(event); },
-  emit(type, data) { sent.push({ type, data }); },
+  emit(type, data) { sent.push({ type, data }); return true; },
   probeConnection() {},
 };
 globalThis.__callTestWs = ws;
@@ -86,14 +86,14 @@ function mockMedia(video = false) {
   media = stream;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => stream } } });
 }
-async function selectedOffer(t, mediaType = 'audio') {
+async function selectedOffer(t, mediaType = 'audio', supportsIceCandidateAck = false) {
   mockMedia(mediaType === 'video'); const client = setup(t);
   events.get('CALL_INCOMING')({ ...incoming, media: mediaType }); events.get('CALL_ACCEPT')(accept);
-  const signal = { ...offer, signalId: await sdpHash(offer.sdp) };
+  const signal = { ...offer, signalId: await sdpHash(offer.sdp), ...(supportsIceCandidateAck ? { supportsIceCandidateAck: true } : {}) };
   events.get('CALL_OFFER')(signal);
   const sync = sent.findLast(item => item.type === 'CALL_SYNC');
   events.get('CALL_STATE')({ syncId: sync.data.syncId,
-    call: { ...incoming, media: mediaType, status: 'accepted', isSelectedConnection: true, isTerminal: false, currentNegotiationId: 'n1' },
+    call: { ...incoming, media: mediaType, status: 'accepted', isSelectedConnection: true, isTerminal: false, currentNegotiationId: 'n1', peerAvailable: true },
     negotiation: { negotiationId: 'n1', status: 'OFFERED', type: 'INITIAL', expiresAt: null } });
   await flush(); return { client, signal };
 }
@@ -144,6 +144,117 @@ test('early ICE waits for SDP and stale generation is discarded', async t => {
   const sync = sent.findLast(item => item.type === 'CALL_SYNC');
   events.get('CALL_STATE')({ syncId: sync.data.syncId, call: { ...incoming, status: 'accepted', isSelectedConnection: true, currentNegotiationId: 'n1' }, negotiation: { negotiationId: 'n1', type: 'INITIAL', status: 'OFFERED' } });
   await flush(); assert.deepEqual(peers[0].added, [{ candidate: 'early', usernameFragment: 'abc' }]);
+});
+test('ICE retransmits the unconfirmed prefix only after the replacement socket syncs', async (t) => {
+  ws.authenticated = true;
+  ws.connectionId = 'first-socket';
+  t.after(() => {
+    delete ws.authenticated;
+    delete ws.connectionId;
+  });
+
+  await selectedOffer(t, 'audio', true);
+  const peer = peers[0];
+  const outgoing = () => sent.filter(({ type }) => type === 'CALL_ICE_CANDIDATE').map(({ data }) => data.sequence);
+  const emitCandidate = (candidate) => peer.onicecandidate({
+    candidate: candidate === null ? null : { toJSON: () => ({ candidate }) },
+  });
+  emitCandidate('one');
+  emitCandidate('two');
+  events.get('CALL_ICE_CANDIDATE_ACK')({ callId: 'call', negotiationId: 'n1', sequence: 1 });
+  assert.deepEqual(outgoing(), [1, 2]);
+
+  ws.authenticated = false;
+  delete ws.connectionId;
+  emitCandidate('three');
+  emitCandidate(null);
+  ws.authenticated = true;
+  ws.connectionId = 'new-socket';
+  events.get('WS_AUTHENTICATED')({});
+  tick();
+  assert.deepEqual(outgoing(), [1, 2]);
+
+  const snapshot = {
+    call: { ...incoming, status: 'accepted', isSelectedConnection: true, peerAvailable: true, currentNegotiationId: 'n1' },
+    negotiation: { negotiationId: 'n1', status: 'OFFERED', type: 'INITIAL' },
+  };
+  events.get('CALL_STATE')({ ...snapshot, syncId: 'obsolete' });
+  assert.deepEqual(outgoing(), [1, 2]);
+  const sync = sent.findLast(({ type }) => type === 'CALL_SYNC');
+  events.get('CALL_STATE')({ ...snapshot, syncId: sync.data.syncId });
+  assert.deepEqual(outgoing(), [1, 2, 2, 3, 4]);
+  assert.equal(sent.findLast(({ type }) => type === 'CALL_ICE_CANDIDATE').data.candidate, null);
+
+  events.get('CALL_ICE_CANDIDATE_ACK')({ callId: 'call', negotiationId: 'n1', sequence: 4 });
+  t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+  tick();
+  assert.deepEqual(outgoing(), [1, 2, 2, 3, 4]);
+});
+
+test('ICE applies candidates once in sequence order and re-acknowledges retries', async (t) => {
+  ws.authenticated = true;
+  ws.connectionId = 'first-socket';
+  t.after(() => {
+    delete ws.authenticated;
+    delete ws.connectionId;
+  });
+  await selectedOffer(t, 'audio', true);
+  const incomingCandidate = (sequence, candidate) => events.get('CALL_ICE_CANDIDATE')({
+    callId: 'call', negotiationId: 'n1', sequence, candidate,
+  });
+  const acknowledgements = () => sent.filter(({ type }) => type === 'CALL_ICE_CANDIDATE_ACK').map(({ data }) => data.sequence);
+  const first = { candidate: 'first', usernameFragment: 'abc' };
+
+  incomingCandidate(2, null);
+  await flush();
+  assert.deepEqual(peers[0].added, []);
+  assert.deepEqual(acknowledgements(), []);
+
+  incomingCandidate(1, first);
+  incomingCandidate(1, first);
+  await flush();
+  assert.deepEqual(peers[0].added, [first, undefined]);
+  assert.deepEqual(acknowledgements(), [2]);
+
+  incomingCandidate(1, first);
+  await flush();
+  assert.deepEqual(peers[0].added, [first, undefined]);
+  assert.deepEqual(acknowledgements(), [2, 2]);
+
+  const third = { candidate: 'third', usernameFragment: 'abc' };
+  incomingCandidate(3, third);
+  ws.authenticated = false;
+  await flush();
+  assert.deepEqual(peers[0].added, [first, undefined, third]);
+  assert.deepEqual(acknowledgements(), [2, 2]);
+  ws.authenticated = true;
+  ws.connectionId = 'new-socket';
+  events.get('WS_AUTHENTICATED')({});
+  const sync = sent.findLast(({ type }) => type === 'CALL_SYNC');
+  events.get('CALL_STATE')({
+    syncId: sync.data.syncId,
+    call: { ...incoming, status: 'accepted', isSelectedConnection: true, peerAvailable: true, currentNegotiationId: 'n1' },
+    negotiation: { negotiationId: 'n1', status: 'OFFERED', type: 'INITIAL' },
+  });
+  assert.deepEqual(acknowledgements(), [2, 2, 3]);
+});
+
+test('a peer without ICE acknowledgments receives compatible candidates without repeated sends', async (t) => {
+  ws.authenticated = true;
+  ws.connectionId = 'legacy-peer-session';
+  t.after(() => {
+    delete ws.authenticated;
+    delete ws.connectionId;
+  });
+  await selectedOffer(t);
+  const first = { candidate: 'legacy' };
+  peers[0].onicecandidate({ candidate: { toJSON: () => first } });
+  t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+  tick();
+  assert.deepEqual(
+    sent.filter(({ type }) => type === 'CALL_ICE_CANDIDATE').map(({ data }) => data),
+    [{ callId: 'call', negotiationId: 'n1', candidate: first }],
+  );
 });
 test('terminal cleanup stops media and ignores late sync', async t => {
   const { client } = await selectedOffer(t);
